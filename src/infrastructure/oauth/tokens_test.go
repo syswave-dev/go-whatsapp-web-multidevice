@@ -139,3 +139,29 @@ func TestRotateFreshFamilyAfterTheft(t *testing.T) {
 	require.NoError(t, err, "fresh family should rotate successfully")
 	assert.True(t, s.ValidateAccess(access2b), "fresh family's access token should be valid")
 }
+
+// TestRotateExpiredTokenRetryNoFamilyRevocation verifies that an expired
+// refresh token is NOT mutated on first attempt, so a second (retry) attempt
+// also returns ErrInvalidToken without triggering false theft detection.
+func TestRotateExpiredTokenRetryNoFamilyRevocation(t *testing.T) {
+	s := newTestStore(t)
+
+	// Issue a family with expired refresh token.
+	access1, expiredRefresh, err := s.IssueTokens("client1", time.Hour, -time.Minute)
+	require.NoError(t, err)
+
+	// First attempt to rotate the expired token fails.
+	_, _, err = s.RotateRefresh(expiredRefresh, time.Hour, time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidToken, "first attempt with expired token should fail")
+
+	// Access token from the same family is still valid (no accidental family revocation).
+	assert.True(t, s.ValidateAccess(access1), "access token should remain valid after expired refresh attempt")
+
+	// Second attempt (retry) also fails without triggering theft detection.
+	// The expired token was not mutated to revoked=TRUE, so it fails cleanly again.
+	_, _, err = s.RotateRefresh(expiredRefresh, time.Hour, time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidToken, "second attempt with same expired token should also fail")
+
+	// Access token from the family is STILL valid (no false theft detection).
+	assert.True(t, s.ValidateAccess(access1), "access token should remain valid after retry")
+}
