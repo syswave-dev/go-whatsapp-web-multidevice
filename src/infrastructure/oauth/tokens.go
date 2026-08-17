@@ -53,34 +53,68 @@ func (s *Store) ValidateAccess(token string) bool {
 // is revoked and replaced. Presenting an already-revoked refresh token is
 // a theft signal — the whole family (including live access tokens) is
 // revoked (RFC 6749 §10.4 / OAuth 2.1 refresh token protection).
+//
+// The atomic UPDATE guard ensures single-use-like semantics: at most one
+// concurrent call to RotateRefresh can successfully mark the token as revoked.
 func (s *Store) RotateRefresh(refresh string, accessTTL, refreshTTL time.Duration) (string, string, error) {
 	hash := hashSecret(refresh)
+
+	// Atomic guard: revoke only if token exists, is type='refresh', and not yet revoked.
+	res, err := s.db.Exec(
+		`UPDATE oauth_tokens SET revoked = TRUE WHERE token_hash = ? AND token_type = 'refresh' AND revoked = FALSE`,
+		hash,
+	)
+	if err != nil {
+		return "", "", err
+	}
+
+	affected, _ := res.RowsAffected()
+	if affected == 1 {
+		// We successfully revoked the token. Fetch family_id and check expiry.
+		var clientID, familyID string
+		var expiresAt time.Time
+		err := s.db.QueryRow(
+			`SELECT client_id, family_id, expires_at FROM oauth_tokens WHERE token_hash = ?`,
+			hash,
+		).Scan(&clientID, &familyID, &expiresAt)
+		if err != nil {
+			return "", "", err
+		}
+		if time.Now().After(expiresAt) {
+			// Token was expired but we already revoked it; just fail.
+			return "", "", ErrInvalidToken
+		}
+		return s.issueIntoFamily(clientID, familyID, accessTTL, refreshTTL)
+	}
+
+	// Revoke attempt failed (affected == 0). Determine why.
 	var clientID, familyID string
 	var revoked bool
 	var expiresAt time.Time
-	err := s.db.QueryRow(
+	err = s.db.QueryRow(
 		`SELECT client_id, family_id, revoked, expires_at FROM oauth_tokens WHERE token_hash = ? AND token_type = 'refresh'`,
 		hash,
 	).Scan(&clientID, &familyID, &revoked, &expiresAt)
 	if err == sql.ErrNoRows {
+		// Token doesn't exist at all.
 		return "", "", ErrInvalidToken
 	}
 	if err != nil {
 		return "", "", err
 	}
+
 	if revoked {
+		// Token was already revoked (reuse attempt): theft signal.
+		// Revoke the entire family.
 		if _, err := s.db.Exec(`UPDATE oauth_tokens SET revoked = TRUE WHERE family_id = ?`, familyID); err != nil {
 			return "", "", err
 		}
 		return "", "", ErrInvalidToken
 	}
-	if time.Now().After(expiresAt) {
-		return "", "", ErrInvalidToken
-	}
-	if _, err := s.db.Exec(`UPDATE oauth_tokens SET revoked = TRUE WHERE token_hash = ?`, hash); err != nil {
-		return "", "", err
-	}
-	return s.issueIntoFamily(clientID, familyID, accessTTL, refreshTTL)
+
+	// Token exists, not yet revoked, but revoke attempt failed? This shouldn't happen.
+	// Treat as expired (time race).
+	return "", "", ErrInvalidToken
 }
 
 func (s *Store) Cleanup() error {

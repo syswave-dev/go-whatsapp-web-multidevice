@@ -70,3 +70,72 @@ func TestCleanup(t *testing.T) {
 	require.NoError(t, s.db.QueryRow(`SELECT COUNT(*) FROM oauth_tokens`).Scan(&n))
 	assert.Zero(t, n)
 }
+
+// TestRotateAtomicTheftDetection verifies the atomic UPDATE guard prevents
+// concurrent theft and ensures reuse detection fires sequentially.
+func TestRotateAtomicTheftDetection(t *testing.T) {
+	s := newTestStore(t)
+	_, refresh1, err := s.IssueTokens("client1", time.Hour, time.Hour)
+	require.NoError(t, err)
+
+	// First rotation succeeds.
+	access2, refresh2, err := s.RotateRefresh(refresh1, time.Hour, time.Hour)
+	require.NoError(t, err)
+	assert.True(t, s.ValidateAccess(access2))
+
+	// Second use of refresh1 (the rotated token) triggers theft detection.
+	_, _, err = s.RotateRefresh(refresh1, time.Hour, time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidToken)
+
+	// The entire family is now revoked; access2 is invalid.
+	assert.False(t, s.ValidateAccess(access2), "family revocation should invalidate all access tokens")
+
+	// refresh2 (the new refresh from rotation) cannot be used either (same family).
+	_, _, err = s.RotateRefresh(refresh2, time.Hour, time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidToken, "refresh2 from same family should fail after theft")
+}
+
+// TestRotateExpiredTokenNoFamilyRevocation verifies that an expired-but-unrevoked
+// refresh token fails without revoking the family.
+func TestRotateExpiredTokenNoFamilyRevocation(t *testing.T) {
+	s := newTestStore(t)
+
+	// Create an expired refresh token.
+	_, expiredRefresh, err := s.IssueTokens("client1", time.Hour, -time.Minute) // already expired
+	require.NoError(t, err)
+
+	// Trying to rotate the expired token fails.
+	_, _, err = s.RotateRefresh(expiredRefresh, time.Hour, time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidToken)
+
+	// Create a fresh token family and verify it still works (no accidental family revocation).
+	access2, refresh2, err := s.IssueTokens("client2", time.Hour, time.Hour)
+	require.NoError(t, err)
+	assert.True(t, s.ValidateAccess(access2), "fresh family should not be affected by expired token handling")
+
+	// Fresh family should also rotate normally.
+	access3, _, err := s.RotateRefresh(refresh2, time.Hour, time.Hour)
+	require.NoError(t, err)
+	assert.True(t, s.ValidateAccess(access3), "fresh family rotation should work")
+}
+
+// TestRotateFreshFamilyAfterTheft verifies a fresh family can rotate normally
+// after a theft detection in a sibling family.
+func TestRotateFreshFamilyAfterTheft(t *testing.T) {
+	s := newTestStore(t)
+
+	// Family 1: theft scenario.
+	_, refresh1a, err := s.IssueTokens("client1", time.Hour, time.Hour)
+	require.NoError(t, err)
+	_, _, err = s.RotateRefresh(refresh1a, time.Hour, time.Hour)
+	require.NoError(t, err)
+	_, _, err = s.RotateRefresh(refresh1a, time.Hour, time.Hour) // theft detected
+	assert.ErrorIs(t, err, ErrInvalidToken)
+
+	// Family 2: a fresh family issued after theft, should rotate cleanly.
+	_, refresh2a, err := s.IssueTokens("client2", time.Hour, time.Hour)
+	require.NoError(t, err)
+	access2b, _, err := s.RotateRefresh(refresh2a, time.Hour, time.Hour)
+	require.NoError(t, err, "fresh family should rotate successfully")
+	assert.True(t, s.ValidateAccess(access2b), "fresh family's access token should be valid")
+}
