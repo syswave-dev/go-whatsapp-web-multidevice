@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"crypto/subtle"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/config"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/chatwoot"
+	oauthstore "github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/oauth"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/uiasset"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/infrastructure/whatsapp"
 	"github.com/aldinokemal/go-whatsapp-web-multidevice/pkg/utils"
@@ -42,6 +44,10 @@ func init() {
 	rootCmd.AddCommand(restCmd)
 }
 func restServer(_ *cobra.Command, _ []string) {
+	if err := validateOAuthConfig(); err != nil {
+		logrus.Fatalln(err.Error())
+	}
+
 	fiberConfig := fiber.Config{
 		TrustProxy: true,
 		BodyLimit:  int(config.WhatsappSettingMaxVideoSize),
@@ -100,16 +106,43 @@ func restServer(_ *cobra.Command, _ []string) {
 		app.Post(webhookPath+"/:device_id", chatwootHandler.HandleDeviceWebhook)
 	}
 
-	if len(config.AppBasicAuthCredential) > 0 {
-		account := make(map[string]string)
-		for _, basicAuth := range config.AppBasicAuthCredential {
-			ba := strings.Split(basicAuth, ":")
-			if len(ba) != 2 {
-				logrus.Fatalln("Basic auth is not valid, please this following format <user>:<secret>")
-			}
-			account[ba[0]] = ba[1]
+	account := make(map[string]string)
+	for _, basicAuth := range config.AppBasicAuthCredential {
+		ba := strings.Split(basicAuth, ":")
+		if len(ba) != 2 {
+			logrus.Fatalln("Basic auth is not valid, please this following format <user>:<secret>")
 		}
+		account[ba[0]] = ba[1]
+	}
 
+	// OAuth routes AND the OAuth-guarded /mcp mount must be registered
+	// BEFORE the global basic-auth middleware below: Fiber middleware only
+	// applies to routes registered after it, so a Bearer request must reach
+	// the OAuth-aware guard before basic-auth would reject it for lacking
+	// credentials.
+	var oauthStore *oauthstore.Store
+	var oauthDB *sql.DB
+	if config.McpOAuthEnabled {
+		oauthCtx, oauthCancel := context.WithCancel(context.Background())
+		defer oauthCancel()
+		var err error
+		oauthStore, oauthDB, err = setupOAuth(app, account, oauthCtx)
+		if err != nil {
+			logrus.Fatalln("OAuth setup failed: ", err.Error())
+		}
+		if config.McpEnabled {
+			registerOAuthProtectedMCP(app, oauthStore, account, uimcp.Handler(dm, uimcp.Deps{
+				App:     appUsecase,
+				Send:    sendUsecase,
+				Chat:    chatUsecase,
+				User:    userUsecase,
+				Message: messageUsecase,
+				Group:   groupUsecase,
+			}))
+		}
+	}
+
+	if len(config.AppBasicAuthCredential) > 0 {
 		app.Use(middleware.WebsocketQueryAuth())
 		app.Use(newBasicAuthMiddleware(account))
 	}
@@ -140,7 +173,9 @@ func restServer(_ *cobra.Command, _ []string) {
 
 	// MCP endpoint — same usecase instances as REST, so both surfaces share
 	// one whatsmeow session. Sits behind the basic-auth middleware above.
-	if config.McpEnabled {
+	// When OAuth is enabled, the OAuth-guarded mount above already covers
+	// /mcp; registering it again here would double-mount the route.
+	if config.McpEnabled && !config.McpOAuthEnabled {
 		uimcp.Register(apiGroup, dm, uimcp.Deps{
 			App:     appUsecase,
 			Send:    sendUsecase,
@@ -216,6 +251,11 @@ func restServer(_ *cobra.Command, _ []string) {
 		if chatStorageDB != nil {
 			if err := chatStorageDB.Close(); err != nil {
 				logrus.Warnf("Chat storage close: %v", err)
+			}
+		}
+		if oauthDB != nil {
+			if err := oauthDB.Close(); err != nil {
+				logrus.Warnf("OAuth store close: %v", err)
 			}
 		}
 	}

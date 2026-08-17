@@ -13,14 +13,14 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Register mounts the MCP streamable-HTTP endpoint at /mcp on the given
-// router (which already carries AppBasePath and the basic-auth middleware).
+// Handler builds the streamable-HTTP MCP handler without mounting routes,
+// so cmd can mount it behind a different auth middleware in OAuth mode.
 //
 // Device scoping mirrors REST: the X-Device-Id header picks the device for
 // the connection (empty resolves the default device, same as
 // DeviceMiddleware); a per-call device_id tool argument overrides it (see
 // resolveDeviceContext).
-func Register(router fiber.Router, dm *whatsapp.DeviceManager, deps Deps) {
+func Handler(dm *whatsapp.DeviceManager, deps Deps) fiber.Handler {
 	// dm is typed here, but handlers take the deviceResolver interface;
 	// a nil *DeviceManager must become a nil interface, not a typed nil.
 	var resolver deviceResolver
@@ -57,7 +57,13 @@ func Register(router fiber.Router, dm *whatsapp.DeviceManager, deps Deps) {
 		}),
 	)
 
-	handler := adaptor.HTTPHandler(httpServer)
+	return adaptor.HTTPHandler(httpServer)
+}
+
+// Register mounts the MCP streamable-HTTP endpoint at /mcp on the given
+// router (which already carries AppBasePath and the basic-auth middleware).
+func Register(router fiber.Router, dm *whatsapp.DeviceManager, deps Deps) {
+	handler := Handler(dm, deps)
 	// POST carries JSON-RPC calls; DELETE is part of the streamable-HTTP
 	// session lifecycle. GET is intentionally not mounted: with streaming
 	// disabled mcp-go would just 405 it, so Fiber's own 404 for an
