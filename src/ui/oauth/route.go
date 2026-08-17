@@ -53,7 +53,5 @@ type handlers struct {
 // /oauth/register. Split out so metadata can land first; filled in by the
 // DCR/authorize/token tasks.
 func registerFlowRoutes(app fiber.Router, deps Deps, h *handlers) {
-	_ = app
-	_ = deps
-	_ = h
+	app.Post(deps.BasePath+"/oauth/register", h.handleRegister)
 }
