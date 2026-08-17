@@ -106,7 +106,7 @@ func (s *Store) RotateRefresh(refresh string, accessTTL, refreshTTL time.Duratio
 	if revoked {
 		// Token was already revoked (reuse attempt post-rotation): theft signal.
 		// Revoke the entire family.
-		if _, err := s.db.Exec(`UPDATE oauth_tokens SET revoked = TRUE WHERE family_id = ?`, familyID); err != nil {
+		if err := s.RevokeFamily(familyID); err != nil {
 			return "", "", err
 		}
 		return "", "", ErrInvalidToken
@@ -125,22 +125,34 @@ func (s *Store) RotateRefresh(refresh string, accessTTL, refreshTTL time.Duratio
 // invalid_grant instead of triggering family revocation. Used-but-unexpired
 // codes are likewise kept for symmetry, though their replay protection is
 // the `used` flag and they expire within CodeTTL (10 minutes) regardless.
-// RefreshClientID looks up the client_id bound to a refresh token without
-// consuming or rotating it, so the token endpoint can validate an optional
-// client_id parameter on the refresh grant before RotateRefresh spends it.
-func (s *Store) RefreshClientID(refresh string) (string, error) {
-	var clientID string
-	err := s.db.QueryRow(
-		`SELECT client_id FROM oauth_tokens WHERE token_hash = ? AND token_type = 'refresh'`,
-		hashSecret(refresh),
-	).Scan(&clientID)
+// TokenClientAndFamily looks up the client_id and family_id bound to a
+// (still-live) token hash. Used by the token endpoint AFTER a successful
+// RotateRefresh, on the newly-issued refresh token, to validate an
+// optional client_id parameter without racing RotateRefresh's own atomic
+// theft detection (see the ordering note on RotateRefresh callers in
+// token.go: the rotation/theft check must always run first).
+func (s *Store) TokenClientAndFamily(token string) (clientID, familyID string, err error) {
+	err = s.db.QueryRow(
+		`SELECT client_id, family_id FROM oauth_tokens WHERE token_hash = ?`,
+		hashSecret(token),
+	).Scan(&clientID, &familyID)
 	if err == sql.ErrNoRows {
-		return "", ErrInvalidToken
+		return "", "", ErrInvalidToken
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return clientID, nil
+	return clientID, familyID, nil
+}
+
+// RevokeFamily revokes every token (access and refresh) belonging to a
+// token family. Exported so the token endpoint can respond to a
+// suspicious-but-not-strictly-reuse signal (e.g. a client_id mismatch on
+// an otherwise valid refresh grant) the same way RotateRefresh's internal
+// theft detection does.
+func (s *Store) RevokeFamily(familyID string) error {
+	_, err := s.db.Exec(`UPDATE oauth_tokens SET revoked = TRUE WHERE family_id = ?`, familyID)
+	return err
 }
 
 func (s *Store) Cleanup() error {

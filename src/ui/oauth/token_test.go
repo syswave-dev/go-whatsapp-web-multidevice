@@ -127,7 +127,9 @@ func TestRefreshGrantRejectsMismatchedClientID(t *testing.T) {
 	clientID := registerTestClient(t, app)
 	code := obtainCode(t, app, clientID)
 	_, m := postToken(t, app, exchangeForm(clientID, code, testVerifier))
+	access1 := m["access_token"].(string)
 	refresh := m["refresh_token"].(string)
+	require.True(t, deps.Store.ValidateAccess(access1))
 
 	f := url.Values{}
 	f.Set("grant_type", "refresh_token")
@@ -137,12 +139,58 @@ func TestRefreshGrantRejectsMismatchedClientID(t *testing.T) {
 	assert.Equal(t, fiber.StatusBadRequest, status)
 	assert.Equal(t, "invalid_grant", m2["error"])
 
-	// The mismatch must not have spent the refresh token: a correct
-	// request right after still succeeds.
+	// The client_id check runs AFTER RotateRefresh has already rotated the
+	// token (rotation must never be gated behind the client_id check, or
+	// theft detection could be dodged — see the regression test below). A
+	// mismatch on an otherwise-valid refresh token is itself suspicious,
+	// so it burns the whole family: the original access token, issued
+	// before this request, is now revoked too.
+	assert.False(t, deps.Store.ValidateAccess(access1), "family should be revoked on client_id mismatch")
+
+	// The refresh token was already consumed by the rotation inside the
+	// mismatched request above, so retrying — even with the correct
+	// client_id — now fails as an ordinary already-rotated-token reuse.
 	f.Set("client_id", clientID)
 	status, m3 := postToken(t, app, f)
+	assert.Equal(t, fiber.StatusBadRequest, status)
+	assert.Equal(t, "invalid_grant", m3["error"])
+}
+
+// TestRefreshGrantReplayWithWrongClientIDStillTriggersTheftDetection is the
+// regression test for the client_id-mismatch-bypasses-theft-detection bug:
+// an attacker replaying an already-rotated (revoked-but-unexpired) refresh
+// token must hit RotateRefresh's reuse detection regardless of what
+// client_id they attach, because the rotation/theft check runs before any
+// client_id comparison.
+func TestRefreshGrantReplayWithWrongClientIDStillTriggersTheftDetection(t *testing.T) {
+	app, deps := newTestApp(t)
+	clientID := registerTestClient(t, app)
+	code := obtainCode(t, app, clientID)
+	_, m := postToken(t, app, exchangeForm(clientID, code, testVerifier))
+	refresh1 := m["refresh_token"].(string)
+
+	// Legitimate rotation.
+	f := url.Values{}
+	f.Set("grant_type", "refresh_token")
+	f.Set("refresh_token", refresh1)
+	status, m2 := postToken(t, app, f)
 	require.Equal(t, fiber.StatusOK, status)
-	assert.True(t, deps.Store.ValidateAccess(m3["access_token"].(string)))
+	access2 := m2["access_token"].(string)
+	require.True(t, deps.Store.ValidateAccess(access2))
+
+	// Attacker replays the OLD (now-revoked) refresh token and attaches a
+	// wrong client_id, hoping to dodge/confuse the theft-detection path.
+	f2 := url.Values{}
+	f2.Set("grant_type", "refresh_token")
+	f2.Set("refresh_token", refresh1)
+	f2.Set("client_id", "attacker-supplied-client-id")
+	status, m3 := postToken(t, app, f2)
+	assert.Equal(t, fiber.StatusBadRequest, status)
+	assert.Equal(t, "invalid_grant", m3["error"])
+
+	// Theft detection must still have fired: the family (including the
+	// access token from the legitimate rotation) is revoked.
+	assert.False(t, deps.Store.ValidateAccess(access2), "theft detection must fire even when a wrong client_id is attached to the replay")
 }
 
 func TestTokenResponsesAreNoStore(t *testing.T) {

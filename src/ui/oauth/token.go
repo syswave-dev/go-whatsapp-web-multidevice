@@ -62,27 +62,39 @@ func (h *handlers) tokenFromRefresh(c fiber.Ctx) error {
 	if refresh == "" {
 		return oauthError(c, fiber.StatusBadRequest, "invalid_request", "refresh_token is required")
 	}
-	// client_id is optional on the refresh grant for public clients, but
-	// when the caller does send one it must match the token's owner.
-	// Looked up (not rotated) so a mismatch doesn't spend the token.
-	if formClientID := c.FormValue("client_id"); formClientID != "" {
-		clientID, err := h.deps.Store.RefreshClientID(refresh)
-		if errors.Is(err, oauthstore.ErrInvalidToken) {
-			return oauthError(c, fiber.StatusBadRequest, "invalid_grant", "refresh token is invalid, expired, or revoked")
-		}
-		if err != nil {
-			return oauthError(c, fiber.StatusInternalServerError, "server_error", "token lookup failed")
-		}
-		if formClientID != clientID {
-			return oauthError(c, fiber.StatusBadRequest, "invalid_grant", "client_id does not match refresh token")
-		}
-	}
+	// RotateRefresh's atomic revoked-row check is the theft-detection path
+	// (reuse of an already-rotated refresh token revokes the whole family).
+	// That MUST run before any client_id comparison: a lookup-then-check
+	// ahead of rotation would let an attacker replay an already-revoked
+	// token with a deliberately wrong client_id and short-circuit out
+	// before RotateRefresh's reuse detection ever runs, leaving a
+	// compromised family live.
 	access, newRefresh, err := h.deps.Store.RotateRefresh(refresh, AccessTokenTTL, RefreshTokenTTL)
 	if errors.Is(err, oauthstore.ErrInvalidToken) {
 		return oauthError(c, fiber.StatusBadRequest, "invalid_grant", "refresh token is invalid, expired, or revoked")
 	}
 	if err != nil {
 		return oauthError(c, fiber.StatusInternalServerError, "server_error", "token rotation failed")
+	}
+
+	// client_id is optional on the refresh grant for public clients, but
+	// when the caller does send one it must match the token's owner. This
+	// only runs after a successful rotation, so it can never be used to
+	// dodge theft detection. A mismatch here is itself suspicious (an
+	// attacker guessing/spraying client_ids against a token they hold),
+	// so it revokes the family it was just rotated into rather than just
+	// rejecting the single request.
+	if formClientID := c.FormValue("client_id"); formClientID != "" {
+		clientID, familyID, err := h.deps.Store.TokenClientAndFamily(newRefresh)
+		if err != nil {
+			return oauthError(c, fiber.StatusInternalServerError, "server_error", "token lookup failed")
+		}
+		if formClientID != clientID {
+			if err := h.deps.Store.RevokeFamily(familyID); err != nil {
+				return oauthError(c, fiber.StatusInternalServerError, "server_error", "token revocation failed")
+			}
+			return oauthError(c, fiber.StatusBadRequest, "invalid_grant", "client_id does not match refresh token")
+		}
 	}
 	return h.tokenResponse(c, access, newRefresh)
 }
