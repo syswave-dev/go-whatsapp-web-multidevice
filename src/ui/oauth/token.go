@@ -8,6 +8,9 @@ import (
 )
 
 func (h *handlers) handleToken(c fiber.Ctx) error {
+	// RFC 6749 §5.1: token responses (success and error alike) must not be
+	// cached, since they carry bearer credentials.
+	c.Set("Cache-Control", "no-store")
 	switch c.FormValue("grant_type") {
 	case "authorization_code":
 		return h.tokenFromCode(c)
@@ -58,6 +61,21 @@ func (h *handlers) tokenFromRefresh(c fiber.Ctx) error {
 	refresh := c.FormValue("refresh_token")
 	if refresh == "" {
 		return oauthError(c, fiber.StatusBadRequest, "invalid_request", "refresh_token is required")
+	}
+	// client_id is optional on the refresh grant for public clients, but
+	// when the caller does send one it must match the token's owner.
+	// Looked up (not rotated) so a mismatch doesn't spend the token.
+	if formClientID := c.FormValue("client_id"); formClientID != "" {
+		clientID, err := h.deps.Store.RefreshClientID(refresh)
+		if errors.Is(err, oauthstore.ErrInvalidToken) {
+			return oauthError(c, fiber.StatusBadRequest, "invalid_grant", "refresh token is invalid, expired, or revoked")
+		}
+		if err != nil {
+			return oauthError(c, fiber.StatusInternalServerError, "server_error", "token lookup failed")
+		}
+		if formClientID != clientID {
+			return oauthError(c, fiber.StatusBadRequest, "invalid_grant", "client_id does not match refresh token")
+		}
 	}
 	access, newRefresh, err := h.deps.Store.RotateRefresh(refresh, AccessTokenTTL, RefreshTokenTTL)
 	if errors.Is(err, oauthstore.ErrInvalidToken) {

@@ -44,6 +44,7 @@ func TestAuthorizeGETRendersForm(t *testing.T) {
 	assert.Contains(t, html, `name="username"`)
 	assert.Contains(t, html, `name="password"`)
 	assert.Contains(t, html, "T") // client name shown on consent page
+	assert.Contains(t, html, "cb.example", "consent page must show the redirect_uri host so operators can spot phishing clients")
 }
 
 func TestAuthorizeGETUnknownClientNoRedirect(t *testing.T) {
@@ -64,6 +65,18 @@ func TestAuthorizeGETRejectsPlainPKCE(t *testing.T) {
 	assert.Equal(t, fiber.StatusFound, resp.StatusCode) // redirect_uri is valid → error via redirect
 	loc, _ := url.Parse(resp.Header.Get("Location"))
 	assert.Equal(t, "invalid_request", loc.Query().Get("error"))
+	assert.Equal(t, "xyz123", loc.Query().Get("state"))
+}
+
+func TestAuthorizeGETRejectsUnsupportedResponseType(t *testing.T) {
+	app, _ := newTestApp(t)
+	clientID := registerTestClient(t, app)
+	q := strings.Replace(authorizeQuery(clientID), "response_type=code", "response_type=token", 1)
+	resp, err := app.Test(httptest.NewRequest("GET", "/oauth/authorize?"+q, nil))
+	require.NoError(t, err)
+	assert.Equal(t, fiber.StatusFound, resp.StatusCode) // redirect_uri is valid → error via redirect
+	loc, _ := url.Parse(resp.Header.Get("Location"))
+	assert.Equal(t, "unsupported_response_type", loc.Query().Get("error"))
 	assert.Equal(t, "xyz123", loc.Query().Get("state"))
 }
 

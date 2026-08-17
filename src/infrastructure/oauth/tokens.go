@@ -117,11 +117,37 @@ func (s *Store) RotateRefresh(refresh string, accessTTL, refreshTTL time.Duratio
 	return "", "", ErrInvalidToken
 }
 
+// Cleanup deletes only rows past their expiry — for both codes and tokens.
+// Revoked-but-unexpired refresh tokens are deliberately kept: a revoked row
+// is the theft signal that lets RotateRefresh detect reuse of a stolen
+// token and revoke its whole family (see RotateRefresh). Deleting it early
+// would let a replay of a stolen refresh token silently fail with a plain
+// invalid_grant instead of triggering family revocation. Used-but-unexpired
+// codes are likewise kept for symmetry, though their replay protection is
+// the `used` flag and they expire within CodeTTL (10 minutes) regardless.
+// RefreshClientID looks up the client_id bound to a refresh token without
+// consuming or rotating it, so the token endpoint can validate an optional
+// client_id parameter on the refresh grant before RotateRefresh spends it.
+func (s *Store) RefreshClientID(refresh string) (string, error) {
+	var clientID string
+	err := s.db.QueryRow(
+		`SELECT client_id FROM oauth_tokens WHERE token_hash = ? AND token_type = 'refresh'`,
+		hashSecret(refresh),
+	).Scan(&clientID)
+	if err == sql.ErrNoRows {
+		return "", ErrInvalidToken
+	}
+	if err != nil {
+		return "", err
+	}
+	return clientID, nil
+}
+
 func (s *Store) Cleanup() error {
 	now := time.Now()
-	if _, err := s.db.Exec(`DELETE FROM oauth_codes WHERE used = TRUE OR expires_at <= ?`, now); err != nil {
+	if _, err := s.db.Exec(`DELETE FROM oauth_codes WHERE expires_at <= ?`, now); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`DELETE FROM oauth_tokens WHERE revoked = TRUE OR expires_at <= ?`, now)
+	_, err := s.db.Exec(`DELETE FROM oauth_tokens WHERE expires_at <= ?`, now)
 	return err
 }

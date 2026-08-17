@@ -62,3 +62,44 @@ func TestRegistrationAllowsLocalhostHTTP(t *testing.T) {
 		`{"client_name":"Dev","redirect_uris":["http://localhost:8976/cb"]}`)
 	assert.Equal(t, fiber.StatusCreated, *status)
 }
+
+func TestRegistrationRejectsOversizedMetadata(t *testing.T) {
+	tooManyURIs := `["`
+	for i := 0; i < 11; i++ {
+		if i > 0 {
+			tooManyURIs += `","`
+		}
+		tooManyURIs += "https://cb.example/" + string(rune('a'+i))
+	}
+	tooManyURIs += `"]`
+
+	longURI := "https://cb.example/" + strings.Repeat("a", 513)
+	longName := strings.Repeat("n", 129)
+
+	for name, body := range map[string]string{
+		"too many redirect_uris": `{"client_name":"X","redirect_uris":` + tooManyURIs + `}`,
+		"oversized redirect_uri": `{"client_name":"X","redirect_uris":["` + longURI + `"]}`,
+		"oversized client_name":  `{"client_name":"` + longName + `","redirect_uris":["https://cb.example/done"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			app, _ := newTestApp(t)
+			status, m := postJSON(t, app, "/oauth/register", body)
+			assert.Equal(t, fiber.StatusBadRequest, *status)
+			assert.Equal(t, "invalid_client_metadata", m["error"])
+		})
+	}
+}
+
+func TestRegistrationRateLimited(t *testing.T) {
+	app, _ := newTestApp(t)
+	for i := 0; i < 10; i++ {
+		status, _ := postJSON(t, app, "/oauth/register",
+			`{"client_name":"X","redirect_uris":["https://cb.example/done"]}`)
+		require.Equal(t, fiber.StatusCreated, *status)
+	}
+	// 11th registration from the same IP within the window is rejected.
+	status, m := postJSON(t, app, "/oauth/register",
+		`{"client_name":"X","redirect_uris":["https://cb.example/done"]}`)
+	assert.Equal(t, fiber.StatusTooManyRequests, *status)
+	assert.NotEmpty(t, m["error"])
+}

@@ -122,6 +122,51 @@ func TestRefreshGrant(t *testing.T) {
 	assert.False(t, deps.Store.ValidateAccess(m2["access_token"].(string)))
 }
 
+func TestRefreshGrantRejectsMismatchedClientID(t *testing.T) {
+	app, deps := newTestApp(t)
+	clientID := registerTestClient(t, app)
+	code := obtainCode(t, app, clientID)
+	_, m := postToken(t, app, exchangeForm(clientID, code, testVerifier))
+	refresh := m["refresh_token"].(string)
+
+	f := url.Values{}
+	f.Set("grant_type", "refresh_token")
+	f.Set("refresh_token", refresh)
+	f.Set("client_id", "someone-elses-client-id")
+	status, m2 := postToken(t, app, f)
+	assert.Equal(t, fiber.StatusBadRequest, status)
+	assert.Equal(t, "invalid_grant", m2["error"])
+
+	// The mismatch must not have spent the refresh token: a correct
+	// request right after still succeeds.
+	f.Set("client_id", clientID)
+	status, m3 := postToken(t, app, f)
+	require.Equal(t, fiber.StatusOK, status)
+	assert.True(t, deps.Store.ValidateAccess(m3["access_token"].(string)))
+}
+
+func TestTokenResponsesAreNoStore(t *testing.T) {
+	app, _ := newTestApp(t)
+	clientID := registerTestClient(t, app)
+	code := obtainCode(t, app, clientID)
+
+	req := httptest.NewRequest("POST", "/oauth/token", strings.NewReader(exchangeForm(clientID, code, testVerifier).Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := app.Test(req)
+	require.NoError(t, err)
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+	assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+
+	// Error path: wrong grant_type.
+	f := url.Values{}
+	f.Set("grant_type", "bogus")
+	req = httptest.NewRequest("POST", "/oauth/token", strings.NewReader(f.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err = app.Test(req)
+	require.NoError(t, err)
+	assert.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+}
+
 func TestUnsupportedGrantType(t *testing.T) {
 	app, _ := newTestApp(t)
 	f := url.Values{}

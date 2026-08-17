@@ -52,7 +52,14 @@ func (h *handlers) validateAuthorizeParams(p authorizeParams) (clientName string
 	if !registered {
 		return "", false, "invalid_request"
 	}
-	if p.ResponseType != "code" || p.CodeChallenge == "" || p.CodeChallengeMethod != "S256" {
+	// redirect_uri is validated (registered) at this point, so any further
+	// error is reported via redirect rather than an in-page error (RFC
+	// 6749 §4.1.2.1). response_type gets its own RFC-specific error code;
+	// PKCE problems (plain method, missing challenge) stay invalid_request.
+	if p.ResponseType != "code" {
+		return client.Name, true, "unsupported_response_type"
+	}
+	if p.CodeChallenge == "" || p.CodeChallengeMethod != "S256" {
 		return client.Name, true, "invalid_request"
 	}
 	return client.Name, true, ""
@@ -73,9 +80,14 @@ func redirectWithError(c fiber.Ctx, redirectURI, errCode, state string) error {
 }
 
 func (h *handlers) renderLogin(c fiber.Ctx, p authorizeParams, clientName, errMsg string, status int) error {
+	redirectHost := p.RedirectURI
+	if u, err := url.Parse(p.RedirectURI); err == nil && u.Host != "" {
+		redirectHost = u.Host
+	}
 	c.Status(status).Type("html")
 	return loginTemplate.Execute(c.Response().BodyWriter(), fiber.Map{
 		"ClientName":          clientName,
+		"RedirectHost":        redirectHost,
 		"Error":               errMsg,
 		"Action":              h.deps.BasePath + "/oauth/authorize",
 		"ResponseType":        p.ResponseType,

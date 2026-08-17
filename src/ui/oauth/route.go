@@ -31,23 +31,33 @@ func (d Deps) base() string { return d.Issuer + d.BasePath }
 // is reachable unauthenticated by design (the authorize POST does its own
 // credential check).
 func Register(app fiber.Router, deps Deps) {
-	h := &handlers{deps: deps, limiter: newLoginLimiter(10, 15*time.Minute)}
+	h := &handlers{
+		deps:            deps,
+		limiter:         newLoginLimiter(10, 15*time.Minute),
+		registerLimiter: newLoginLimiter(10, time.Hour),
+	}
 
 	// RFC 8414/9728 place well-known documents at the host root. When a
 	// base path is configured, RFC 8414 clients append it to the well-known
-	// path, so both variants are served.
+	// path (insertion form), while other clients (and our own advertised
+	// resource_metadata URL, see registerOAuthProtectedMCP) expect the base
+	// path before the well-known suffix (suffix form). Serve all three so
+	// nothing advertised ends up unroutable.
 	app.Get("/.well-known/oauth-protected-resource", h.protectedResourceMetadata)
 	app.Get("/.well-known/oauth-authorization-server", h.authorizationServerMetadata)
 	if deps.BasePath != "" {
 		app.Get("/.well-known/oauth-protected-resource"+deps.BasePath, h.protectedResourceMetadata)
 		app.Get("/.well-known/oauth-authorization-server"+deps.BasePath, h.authorizationServerMetadata)
+		app.Get(deps.BasePath+"/.well-known/oauth-protected-resource", h.protectedResourceMetadata)
+		app.Get(deps.BasePath+"/.well-known/oauth-authorization-server", h.authorizationServerMetadata)
 	}
 	registerFlowRoutes(app, deps, h)
 }
 
 type handlers struct {
-	deps    Deps
-	limiter *loginLimiter
+	deps            Deps
+	limiter         *loginLimiter // guards /oauth/authorize login attempts
+	registerLimiter *loginLimiter // guards /oauth/register (unauthenticated DCR)
 }
 
 // registerFlowRoutes mounts /oauth/authorize, /oauth/token, and

@@ -71,6 +71,30 @@ func TestCleanup(t *testing.T) {
 	assert.Zero(t, n)
 }
 
+// TestCleanupPreservesRevokedUnexpiredTokens verifies Cleanup does not
+// delete revoked-but-unexpired refresh tokens: that row IS the theft
+// signal RotateRefresh relies on to detect reuse of a stolen token and
+// revoke its whole family. Deleting it early would downgrade a replay of a
+// stolen refresh token to a plain invalid_grant with no family revocation.
+func TestCleanupPreservesRevokedUnexpiredTokens(t *testing.T) {
+	s := newTestStore(t)
+	_, refresh1, err := s.IssueTokens("client1", time.Hour, time.Hour)
+	require.NoError(t, err)
+
+	// Rotate: refresh1 becomes revoked but is still unexpired (TTL = 1h).
+	access2, _, err := s.RotateRefresh(refresh1, time.Hour, time.Hour)
+	require.NoError(t, err)
+	require.True(t, s.ValidateAccess(access2))
+
+	require.NoError(t, s.Cleanup())
+
+	// The revoked row must have survived Cleanup so the reuse below is
+	// still detected as theft (not a generic "unknown token").
+	_, _, err = s.RotateRefresh(refresh1, time.Hour, time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidToken)
+	assert.False(t, s.ValidateAccess(access2), "family should be revoked after replay of the old refresh token")
+}
+
 // TestRotateAtomicTheftDetection verifies the atomic UPDATE guard prevents
 // concurrent theft and ensures reuse detection fires sequentially.
 func TestRotateAtomicTheftDetection(t *testing.T) {
