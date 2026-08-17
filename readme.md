@@ -254,6 +254,9 @@ To use environment variables:
 | `WHATSAPP_PRESENCE_PULSE_ENABLED`       | Enable daily available/unavailable presence pulse             | `true`                                       | `WHATSAPP_PRESENCE_PULSE_ENABLED=false`       |
 | `WHATSAPP_PRESENCE_PULSE_INTERVAL`      | Interval between presence pulses                              | `24h`                                        | `WHATSAPP_PRESENCE_PULSE_INTERVAL=24h`        |
 | `WHATSAPP_PRESENCE_PULSE_DURATION`      | Duration to stay available during each pulse                  | `5m`                                         | `WHATSAPP_PRESENCE_PULSE_DURATION=5m`         |
+| `MCP_ENABLED`                           | Enable MCP server at /mcp                                     | `true`                                       | `MCP_ENABLED=false`                           |
+| `MCP_OAUTH_ENABLED`                     | Enable embedded OAuth 2.1 server for /mcp (claude.ai)         | `false`                                      | `MCP_OAUTH_ENABLED=true`                      |
+| `MCP_OAUTH_ISSUER_URL`                  | External base URL of this deployment (required for OAuth)     | -                                            | `MCP_OAUTH_ISSUER_URL=https://gowa.example.com` |
 | `CHATWOOT_ENABLED`                      | Enable Chatwoot integration                                   | `false`                                      | `CHATWOOT_ENABLED=true`                       |
 | `CHATWOOT_URL`                          | Chatwoot instance URL                                         | -                                            | `CHATWOOT_URL=https://app.chatwoot.com`       |
 | `CHATWOOT_API_TOKEN`                    | Chatwoot API access token                                     | -                                            | `CHATWOOT_API_TOKEN=your-api-token`           |
@@ -416,6 +419,43 @@ Point your MCP client at the `/mcp` endpoint. It inherits the REST server's basi
 
 `headers` is optional: include `Authorization` only when basic auth is configured, and `X-Device-Id` only for
 multi-device setups.
+
+### MCP OAuth (claude.ai custom connectors)
+
+claude.ai web/desktop custom connectors only support OAuth — they cannot send basic-auth
+headers. GOWA can act as its own OAuth 2.1 authorization server for exactly this case:
+
+```yml
+environment:
+  - APP_BASIC_AUTH=admin:CHANGE_ME
+  - MCP_OAUTH_ENABLED=true
+  - MCP_OAUTH_ISSUER_URL=https://gowa.example.com   # your public HTTPS URL
+```
+
+Then add a custom connector in claude.ai with the URL `https://gowa.example.com/mcp`.
+claude.ai discovers the flow automatically (RFC 9728/8414 metadata + dynamic client
+registration), opens GOWA's login page, and you sign in with your `APP_BASIC_AUTH`
+credentials. Clients that send headers (Claude Code, n8n, Cursor) keep using basic auth
+unchanged — `/mcp` accepts both.
+
+Notes:
+
+- `MCP_OAUTH_ISSUER_URL` must be HTTPS and publicly reachable (reverse proxy / tunnel
+  terminates TLS). Tokens are opaque, stored hashed, access tokens live 1 h, refresh
+  tokens 30 days with rotation.
+- Registered clients and tokens persist in `storages/oauth.db` — keep that volume mounted
+  or every restart forces a re-connect.
+
+**Troubleshooting "Couldn't reach the MCP server":** claude.ai connects **server-side**
+from Anthropic's published IP range `160.79.104.0/21` (see
+https://platform.claude.com/docs/en/api/ip-addresses). If your host sits behind
+Cloudflare with Bot Fight Mode or geo-blocking, those requests are dropped at the edge —
+your origin sees zero traffic while Claude Code and curl work fine from your own IP
+(the denied response carries an `x-deny-reason: host_not_allowed` header). Fix: add a
+Cloudflare WAF skip rule for `ip.src in {160.79.104.0/21}` covering Super Bot Fight Mode,
+managed rules, and rate limiting. Verify the full flow with curl before debugging the
+server: `POST /oauth/register` → open `/oauth/authorize` in a browser → `POST /oauth/token`
+→ `POST /mcp` with `Authorization: Bearer <token>`.
 
 #### Migrating from the standalone MCP mode
 
