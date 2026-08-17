@@ -31,7 +31,7 @@ func (d Deps) base() string { return d.Issuer + d.BasePath }
 // is reachable unauthenticated by design (the authorize POST does its own
 // credential check).
 func Register(app fiber.Router, deps Deps) {
-	h := &handlers{deps: deps}
+	h := &handlers{deps: deps, limiter: newLoginLimiter(10, 15*time.Minute)}
 
 	// RFC 8414/9728 place well-known documents at the host root. When a
 	// base path is configured, RFC 8414 clients append it to the well-known
@@ -46,7 +46,8 @@ func Register(app fiber.Router, deps Deps) {
 }
 
 type handlers struct {
-	deps Deps
+	deps    Deps
+	limiter *loginLimiter
 }
 
 // registerFlowRoutes mounts /oauth/authorize, /oauth/token, and
@@ -54,4 +55,6 @@ type handlers struct {
 // DCR/authorize/token tasks.
 func registerFlowRoutes(app fiber.Router, deps Deps, h *handlers) {
 	app.Post(deps.BasePath+"/oauth/register", h.handleRegister)
+	app.Get(deps.BasePath+"/oauth/authorize", h.handleAuthorizeGET)
+	app.Post(deps.BasePath+"/oauth/authorize", h.handleAuthorizePOST)
 }

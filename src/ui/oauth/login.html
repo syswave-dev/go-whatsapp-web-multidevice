@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in — gowa</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #f4f4f5; display: flex; justify-content: center; padding-top: 8vh; }
+    .card { background: #fff; border-radius: 8px; padding: 2rem; max-width: 22rem; width: 100%; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+    h1 { font-size: 1.1rem; margin: 0 0 .5rem; }
+    p { color: #555; font-size: .9rem; }
+    label { display: block; margin-top: 1rem; font-size: .85rem; }
+    input { width: 100%; padding: .5rem; margin-top: .25rem; box-sizing: border-box; }
+    button { margin-top: 1.5rem; width: 100%; padding: .6rem; background: #16a34a; color: #fff; border: 0; border-radius: 6px; font-size: 1rem; cursor: pointer; }
+    .error { color: #dc2626; font-size: .85rem; margin-top: 1rem; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Authorize {{.ClientName}}</h1>
+    <p><strong>{{.ClientName}}</strong> requests full access to this WhatsApp API server (MCP). Sign in with your API credentials to allow it.</p>
+    {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+    <form method="post" action="{{.Action}}">
+      <input type="hidden" name="response_type" value="{{.ResponseType}}">
+      <input type="hidden" name="client_id" value="{{.ClientID}}">
+      <input type="hidden" name="redirect_uri" value="{{.RedirectURI}}">
+      <input type="hidden" name="state" value="{{.State}}">
+      <input type="hidden" name="code_challenge" value="{{.CodeChallenge}}">
+      <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
+      <label>Username <input type="text" name="username" autocomplete="username" required></label>
+      <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+      <button type="submit">Sign in &amp; authorize</button>
+    </form>
+  </div>
+</body>
+</html>
