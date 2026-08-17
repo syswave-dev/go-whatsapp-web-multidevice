@@ -33,6 +33,13 @@ var (
 	// the REST server. Streamable HTTP transport; inherits basic auth.
 	McpEnabled = true
 
+	// MCP OAuth 2.1: embedded authorization server for MCP clients that
+	// only support OAuth (e.g. claude.ai custom connectors). Opt-in; when
+	// enabled, /mcp accepts Bearer tokens in addition to basic auth.
+	McpOAuthEnabled   = false
+	McpOAuthIssuerURL = "" // external base URL (https://...); required when enabled
+	OAuthDBURI        = "file:storages/oauth.db"
+
 	PathQrCode    = "statics/qrcode"
 	PathSendItems = "statics/senditems"
 	PathMedia     = "statics/media"

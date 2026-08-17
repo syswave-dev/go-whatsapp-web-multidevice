@@ -116,6 +116,12 @@ func initEnvConfig() {
 	if viper.GetString("mcp_enabled") != "" {
 		config.McpEnabled = viper.GetBool("mcp_enabled")
 	}
+	if viper.GetString("mcp_oauth_enabled") != "" {
+		config.McpOAuthEnabled = viper.GetBool("mcp_oauth_enabled")
+	}
+	if envIssuer := viper.GetString("mcp_oauth_issuer_url"); envIssuer != "" {
+		config.McpOAuthIssuerURL = strings.TrimRight(envIssuer, "/")
+	}
 	if viper.GetString("app_ui_auto_update") != "" {
 		config.AppUIAutoUpdate = viper.GetBool("app_ui_auto_update")
 	}
