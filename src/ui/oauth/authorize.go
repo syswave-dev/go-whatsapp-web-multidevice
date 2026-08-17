@@ -115,7 +115,10 @@ func (h *handlers) handleAuthorizePOST(c fiber.Ctx) error {
 	}
 	username, password := c.FormValue("username"), c.FormValue("password")
 	expected, ok := h.deps.Accounts[username]
-	if !ok || subtle.ConstantTimeCompare([]byte(password), []byte(expected)) != 1 {
+	// Always run constant-time comparison to avoid timing-based username enumeration.
+	// When username is missing, expected is "" and we still compare against it.
+	valid := subtle.ConstantTimeCompare([]byte(password), []byte(expected)) == 1
+	if !ok || !valid {
 		h.limiter.fail(ip)
 		return h.renderLogin(c, p, clientName, "Invalid username or password.", fiber.StatusUnauthorized)
 	}
