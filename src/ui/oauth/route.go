@@ -57,4 +57,5 @@ func registerFlowRoutes(app fiber.Router, deps Deps, h *handlers) {
 	app.Post(deps.BasePath+"/oauth/register", h.handleRegister)
 	app.Get(deps.BasePath+"/oauth/authorize", h.handleAuthorizeGET)
 	app.Post(deps.BasePath+"/oauth/authorize", h.handleAuthorizePOST)
+	app.Post(deps.BasePath+"/oauth/token", h.handleToken)
 }
